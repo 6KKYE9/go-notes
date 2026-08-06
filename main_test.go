@@ -195,3 +195,37 @@ func TestCmdRm(t *testing.T) {
 		t.Fatal("删除不存在编号应报错")
 	}
 }
+
+func TestCmdEdit(t *testing.T) {
+	withTempData(t)
+	cmdAdd([]string{"原标题", "-tag", "旧标签"})
+	out, err := cmdEdit(1, []string{"新标题", "-tag", "新标签"})
+	if err != nil {
+		t.Fatalf("cmdEdit 报错: %v", err)
+	}
+	if !strings.Contains(out, "新标题") {
+		t.Fatalf("cmdEdit 输出异常: %q", out)
+	}
+	notes := load()
+	if notes[0].Text != "新标题" || len(notes[0].Tags) != 1 || notes[0].Tags[0] != "新标签" {
+		t.Fatalf("cmdEdit 未正确落盘: %+v", notes[0])
+	}
+	if _, err := cmdEdit(999, []string{"x"}); err == nil {
+		t.Fatal("修改不存在编号应报错")
+	}
+	if _, err := cmdEdit(1, nil); err == nil {
+		t.Fatal("空参数应报错")
+	}
+}
+
+func TestCmdClear(t *testing.T) {
+	withTempData(t)
+	cmdAdd([]string{"一条"})
+	cmdAdd([]string{"两条"})
+	if got := cmdClear(); !strings.Contains(got, "清空") {
+		t.Fatalf("cmdClear 输出异常: %q", got)
+	}
+	if len(load()) != 0 {
+		t.Fatal("clear 后应为空")
+	}
+}

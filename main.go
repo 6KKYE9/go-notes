@@ -223,6 +223,47 @@ func cmdRm(id int) (string, error) {
 	return fmt.Sprintf("已删除 #%d", id), nil
 }
 
+// cmdEdit 修改某条笔记的正文或标签，返回结果文案或错误（编号不存在时）。
+func cmdEdit(id int, args []string) (string, error) {
+	if len(args) < 1 {
+		return "", fmt.Errorf("用法: go-notes edit <编号> <新内容> [-tag a,b]")
+	}
+	tags := []string{}
+	rest := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-tag" && i+1 < len(args) {
+			tags = parseTags(args[i+1])
+			i++
+			continue
+		}
+		rest = append(rest, args[i])
+	}
+	if len(rest) == 0 {
+		return "", fmt.Errorf("用法: go-notes edit <编号> <新内容> [-tag a,b]")
+	}
+	notes := load()
+	found := false
+	for i := range notes {
+		if notes[i].ID == id {
+			notes[i].Text = strings.Join(rest, " ")
+			notes[i].Tags = tags
+			found = true
+			break
+		}
+	}
+	if !found {
+		return "", fmt.Errorf("没找到编号: %d", id)
+	}
+	save(notes)
+	return fmt.Sprintf("已修改 #%d：%s", id, strings.Join(rest, " ")), nil
+}
+
+// cmdClear 清空全部笔记，返回结果文案。
+func cmdClear() string {
+	save([]Note{})
+	return "已清空全部笔记"
+}
+
 // cmdDone 标记某条笔记为完成，返回结果文案或错误（编号不存在时）。
 func cmdDone(id int) (string, error) {
 	notes := load()
@@ -249,6 +290,8 @@ func usage() {
   go-notes search <关键词>          按内容或标签搜索
   go-notes done <编号>             标记完成
   go-notes rm <编号>               删除笔记
+  go-notes edit <编号> <内容> [-tag a,b]   修改笔记
+  go-notes clear                   清空全部笔记
 `)
 }
 
@@ -327,6 +370,24 @@ func main() {
 			return
 		}
 		fmt.Println(out)
+	case "edit":
+		if len(args) < 3 {
+			fmt.Println("用法: go-notes edit <编号> <新内容> [-tag a,b]")
+			return
+		}
+		var id int
+		if _, err := fmt.Sscanf(args[1], "%d", &id); err != nil {
+			fmt.Println("编号需要是数字")
+			return
+		}
+		out, err := cmdEdit(id, args[2:])
+		if err != nil {
+			fmt.Println(err)
+			return
+		}
+		fmt.Println(out)
+	case "clear":
+		fmt.Println(cmdClear())
 	case "-h", "--help", "help":
 		usage()
 	default:
