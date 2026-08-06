@@ -21,11 +21,12 @@ type Note struct {
 	CreatedAt string   `json:"created_at"`
 }
 
-const dataFile = "notes.json"
+// dataFile 默认数据文件。测试时会被替换成临时文件。
+var dataFile = "notes.json"
 
-// load 读取所有笔记；文件不存在时返回空切片而不是报错。
-func load() []Note {
-	b, err := os.ReadFile(dataFile)
+// loadFromFile 读取指定路径的所有笔记；文件不存在时返回空切片而不是报错。
+func loadFromFile(path string) []Note {
+	b, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return []Note{}
@@ -44,18 +45,24 @@ func load() []Note {
 	return notes
 }
 
-// save 把笔记写回文件，带缩进方便人直接看。
-func save(notes []Note) {
+// load 读取默认数据文件（便于调用处保持原样）。
+func load() []Note { return loadFromFile(dataFile) }
+
+// saveToFile 把笔记写到指定路径，带缩进方便人直接看。
+func saveToFile(notes []Note, path string) {
 	b, err := json.MarshalIndent(notes, "", "  ")
 	if err != nil {
 		fmt.Println("序列化失败:", err)
 		os.Exit(1)
 	}
-	if err := os.WriteFile(dataFile, b, 0o644); err != nil {
+	if err := os.WriteFile(path, b, 0o644); err != nil {
 		fmt.Println("写入失败:", err)
 		os.Exit(1)
 	}
 }
+
+// save 写回默认数据文件（便于调用处保持原样）。
+func save(notes []Note) { saveToFile(notes, dataFile) }
 
 // nextID 取现有最大 ID + 1，避免出现重复编号。
 func nextID(notes []Note) int {
@@ -84,10 +91,10 @@ func parseTags(s string) []string {
 	return out
 }
 
-func cmdAdd(args []string) {
+// cmdAdd 记一条笔记，返回结果文案或错误（参数不全时）。
+func cmdAdd(args []string) (string, error) {
 	if len(args) < 1 {
-		fmt.Println("用法: go-notes add <内容>  [-tag a,b]")
-		return
+		return "", fmt.Errorf("用法: go-notes add <内容>  [-tag a,b]")
 	}
 	tags := []string{}
 	// 把 "-tag xxx" 从参数里拆出来，剩下的才是正文，避免把 -tag 写进笔记内容。
@@ -101,8 +108,7 @@ func cmdAdd(args []string) {
 		rest = append(rest, args[i])
 	}
 	if len(rest) == 0 {
-		fmt.Println("用法: go-notes add <内容>  [-tag a,b]")
-		return
+		return "", fmt.Errorf("用法: go-notes add <内容>  [-tag a,b]")
 	}
 	text := strings.Join(rest, " ")
 	notes := load()
@@ -115,17 +121,23 @@ func cmdAdd(args []string) {
 	}
 	notes = append(notes, n)
 	save(notes)
-	fmt.Printf("已记录 #%d：%s\n", n.ID, n.Text)
+	return fmt.Sprintf("已记录 #%d：%s", n.ID, n.Text), nil
 }
 
-func cmdList() {
+// listNotes 返回当前所有笔记（按 ID 升序），供展示与测试复用。
+func listNotes() []Note {
 	notes := load()
-	if len(notes) == 0 {
-		fmt.Println("还没有任何笔记，先用 add 记一条吧")
-		return
-	}
-	// 按 ID 升序展示
 	sort.Slice(notes, func(i, j int) bool { return notes[i].ID < notes[j].ID })
+	return notes
+}
+
+// cmdList 列出全部笔记，返回渲染后的多行文本（无笔记时含提示）。
+func cmdList() string {
+	notes := listNotes()
+	if len(notes) == 0 {
+		return "还没有任何笔记，先用 add 记一条吧"
+	}
+	var sb strings.Builder
 	for _, n := range notes {
 		mark := " "
 		if n.Done {
@@ -135,13 +147,16 @@ func cmdList() {
 		if len(n.Tags) > 0 {
 			tagStr = "  #" + strings.Join(n.Tags, " #")
 		}
-		fmt.Printf("[%s] #%d %s%s\n    %s%s\n", mark, n.ID, n.Text, tagStr, n.CreatedAt, "")
+		fmt.Fprintf(&sb, "[%s] #%d %s%s\n    %s%s\n", mark, n.ID, n.Text, tagStr, n.CreatedAt, "")
 	}
+	return strings.TrimRight(sb.String(), "\n")
 }
 
-func cmdSearch(q string) {
+// cmdSearch 按内容搜索，返回渲染后的多行文本（无命中含提示）。
+func cmdSearch(q string) string {
 	notes := load()
 	q = strings.ToLower(q)
+	var sb strings.Builder
 	hits := 0
 	for _, n := range notes {
 		if strings.Contains(strings.ToLower(n.Text), q) {
@@ -149,16 +164,18 @@ func cmdSearch(q string) {
 			if n.Done {
 				mark = "x"
 			}
-			fmt.Printf("[%s] #%d %s\n", mark, n.ID, n.Text)
+			fmt.Fprintf(&sb, "[%s] #%d %s\n", mark, n.ID, n.Text)
 			hits++
 		}
 	}
 	if hits == 0 {
-		fmt.Println("没找到匹配:", q)
+		return "没找到匹配: " + q
 	}
+	return strings.TrimRight(sb.String(), "\n")
 }
 
-func cmdDone(id int) {
+// cmdDone 标记某条笔记为完成，返回结果文案或错误（编号不存在时）。
+func cmdDone(id int) (string, error) {
 	notes := load()
 	found := false
 	for i := range notes {
@@ -168,11 +185,10 @@ func cmdDone(id int) {
 		}
 	}
 	if !found {
-		fmt.Println("没找到编号:", id)
-		return
+		return "", fmt.Errorf("没找到编号: %d", id)
 	}
 	save(notes)
-	fmt.Printf("已标记完成 #%d\n", id)
+	return fmt.Sprintf("已标记完成 #%d", id), nil
 }
 
 func usage() {
@@ -193,15 +209,20 @@ func main() {
 	}
 	switch os.Args[1] {
 	case "add":
-		cmdAdd(os.Args[2:])
+		out, err := cmdAdd(os.Args[2:])
+		if err != nil {
+			fmt.Println(err)
+			return
+		}
+		fmt.Println(out)
 	case "list":
-		cmdList()
+		fmt.Println(cmdList())
 	case "search":
 		if len(os.Args) < 3 {
 			fmt.Println("用法: go-notes search <关键词>")
 			return
 		}
-		cmdSearch(strings.Join(os.Args[2:], " "))
+		fmt.Println(cmdSearch(strings.Join(os.Args[2:], " ")))
 	case "done":
 		if len(os.Args) < 3 {
 			fmt.Println("用法: go-notes done <编号>")
@@ -212,7 +233,12 @@ func main() {
 			fmt.Println("编号需要是数字")
 			return
 		}
-		cmdDone(id)
+		out, err := cmdDone(id)
+		if err != nil {
+			fmt.Println(err)
+			return
+		}
+		fmt.Println(out)
 	case "-h", "--help", "help":
 		usage()
 	default:
