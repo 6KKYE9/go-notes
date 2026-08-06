@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"sort"
@@ -203,13 +204,28 @@ func usage() {
 }
 
 func main() {
-	if len(os.Args) < 2 {
+	// -mode 决定运行模式：cli=命令行（默认），web=网页界面。
+	// 用 flag 解析 -mode，其余参数仍按原样交给子命令处理。
+	mode := flag.String("mode", "cli", "运行模式：cli=命令行, web=网页界面")
+	flag.Parse()
+
+	if *mode == "web" {
+		addr := ":8080"
+		if err := StartServer(addr); err != nil {
+			fmt.Fprintf(os.Stderr, "启动 Web 服务失败: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	args := flag.Args()
+	if len(args) < 1 {
 		usage()
 		return
 	}
-	switch os.Args[1] {
+	switch args[0] {
 	case "add":
-		out, err := cmdAdd(os.Args[2:])
+		out, err := cmdAdd(args[1:])
 		if err != nil {
 			fmt.Println(err)
 			return
@@ -218,18 +234,18 @@ func main() {
 	case "list":
 		fmt.Println(cmdList())
 	case "search":
-		if len(os.Args) < 3 {
+		if len(args) < 2 {
 			fmt.Println("用法: go-notes search <关键词>")
 			return
 		}
-		fmt.Println(cmdSearch(strings.Join(os.Args[2:], " ")))
+		fmt.Println(cmdSearch(strings.Join(args[1:], " ")))
 	case "done":
-		if len(os.Args) < 3 {
+		if len(args) < 2 {
 			fmt.Println("用法: go-notes done <编号>")
 			return
 		}
 		var id int
-		if _, err := fmt.Sscanf(os.Args[2], "%d", &id); err != nil {
+		if _, err := fmt.Sscanf(args[1], "%d", &id); err != nil {
 			fmt.Println("编号需要是数字")
 			return
 		}
@@ -242,7 +258,7 @@ func main() {
 	case "-h", "--help", "help":
 		usage()
 	default:
-		fmt.Println("未知命令:", os.Args[1])
+		fmt.Println("未知命令:", args[0])
 		usage()
 	}
 }

@@ -17,6 +17,26 @@ go run . search 需求
 go run . done 1
 ```
 
+### 网页界面（Web UI）
+
+纯标准库 `net/http` 实现，无需任何 C 编译器，开箱即跑：
+
+```powershell
+go run . -mode web
+# 或编译后运行
+go build -o notes.exe .
+.\notes.exe -mode web
+```
+
+启动后打开浏览器访问 **http://localhost:8080**，可：
+
+- 新增笔记（内容 + 标签）
+- 查看全部笔记（完成的高亮置灰）
+- 按关键词实时搜索
+- 标记某条为完成
+
+数据接口：`GET /api/list`、`GET /api/search?q=`、`POST /api/add`、`POST /api/done`，前端为内联 HTML/JS 单文件。
+
 ## 子命令
 
 | 命令 | 说明 |
@@ -32,6 +52,7 @@ go run . done 1
 - `nextID` 取现有最大编号 +1，避免复用已删除编号造成混淆。
 - 标签支持 `a,b` 或 `a b c` 两种写法，内部统一成切片。
 - `load`/`save` 内部拆出 `loadFromFile`/`saveToFile`，默认文件可被测试替换成临时文件，零副作用。
+- Web 层（`server.go`）复用命令行的 `cmdAdd`/`cmdDone`/`listNotes`/`load`，前后端共用同一份数据逻辑，零重复。
 
 ## 测试
 
