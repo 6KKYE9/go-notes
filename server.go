@@ -79,7 +79,8 @@ func apiAdd(w http.ResponseWriter, r *http.Request) {
 }
 
 func apiList(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, toJSON(listNotes()))
+	opt := listOptions{tag: strings.TrimSpace(r.URL.Query().Get("tag"))}
+	writeJSON(w, toJSON(filterNotes(listNotes(), opt)))
 }
 
 func apiSearch(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +102,15 @@ func apiSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 func apiDone(w http.ResponseWriter, r *http.Request) {
+	statusPost(w, r, cmdDone)
+}
+
+func apiRm(w http.ResponseWriter, r *http.Request) {
+	statusPost(w, r, cmdRm)
+}
+
+// statusPost 处理只依赖 id 的状态类 POST（done/rm），统一校验方法、id、错误。
+func statusPost(w http.ResponseWriter, r *http.Request, fn func(int) (string, error)) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		writeJSON(w, map[string]string{"error": "仅支持 POST"})
@@ -113,7 +123,7 @@ func apiDone(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]string{"error": "id 需要是数字"})
 		return
 	}
-	out, err := cmdDone(id)
+	out, err := fn(id)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		writeJSON(w, map[string]string{"error": err.Error()})
@@ -135,6 +145,7 @@ func StartServer(addr string) error {
 	http.HandleFunc("/api/list", apiList)
 	http.HandleFunc("/api/search", apiSearch)
 	http.HandleFunc("/api/done", apiDone)
+	http.HandleFunc("/api/rm", apiRm)
 	fmt.Printf("go-notes 网页界面已启动： http://localhost%s\n", addr)
 	return http.ListenAndServe(addr, nil)
 }
@@ -169,6 +180,8 @@ const indexHTML = `<!DOCTYPE html>
                      border-radius: 10px; font-size: 12px; margin-right: 6px; }
   .note .ops { margin-top: 8px; }
   .note .ops button { width: auto; margin: 0 8px 0 0; padding: 6px 14px; font-size: 13px; }
+  .note .ops button.danger { background: #ff6b6b; color: #fff; }
+  .note .ops button.danger:hover { background: #e74c3c; }
   #status { margin-top: 10px; font-size: 14px; min-height: 18px; }
   .err { color: #ffb3b3; }
   .ok { color: #b9f6ca; }
@@ -198,6 +211,7 @@ const indexHTML = `<!DOCTYPE html>
 
   <div class="toolbar">
     <input id="q" placeholder="搜索关键词…" oninput="searchNotes()">
+    <input id="ftag" placeholder="按标签过滤 (如 工作)" oninput="loadNotes()" style="flex:0 0 180px">
     <button style="width:auto;margin:0" onclick="loadNotes()">显示全部</button>
   </div>
 
@@ -211,7 +225,9 @@ function status(msg, cls) {
 
 function loadNotes() {
   document.getElementById('q').value = '';
-  fetch('/api/list').then(r => r.json()).then(render).catch(e => status('加载失败：' + e, 'err'));
+  const tag = document.getElementById('ftag').value.trim();
+  const url = tag ? '/api/list?tag=' + encodeURIComponent(tag) : '/api/list';
+  fetch(url).then(r => r.json()).then(render).catch(e => status('加载失败：' + e, 'err'));
 }
 
 function searchNotes() {
@@ -257,14 +273,30 @@ function render(notes) {
   box.innerHTML = notes.map(n => {
     const tags = (n.tags || []).map(t => '<span>#' + escapeHtml(t) + '</span>').join('');
     const cls = n.done ? 'note done' : 'note';
-    const op = n.done ? '' : '<button onclick="doneNote(' + n.id + ')">标记完成</button>';
+    let ops = '';
+    if (!n.done) ops += '<button onclick="doneNote(' + n.id + ')">标记完成</button>';
+    ops += '<button class="danger" onclick="rmNote(' + n.id + ')">删除</button>';
     return '<div class="' + cls + '">' +
       '<div>' + escapeHtml(n.text) + '</div>' +
       (tags ? '<div class="tags">' + tags + '</div>' : '') +
       '<div class="meta">#' + n.id + ' · ' + n.created_at + '</div>' +
-      (op ? '<div class="ops">' + op + '</div>' : '') +
+      '<div class="ops">' + ops + '</div>' +
       '</div>';
   }).join('');
+}
+
+function rmNote(id) {
+  if (!confirm('确定删除 #' + id + ' 吗？')) return;
+  const fd = new URLSearchParams();
+  fd.append('id', id);
+  fetch('/api/rm', {method:'POST', body: fd})
+    .then(r => r.json().then(d => ({ok: r.ok, d})))
+    .then(({ok, d}) => {
+      if (!ok) { status('出错：' + d.error, 'err'); return; }
+      status(d.ok, 'ok');
+      loadNotes();
+    })
+    .catch(e => status('删除失败：' + e, 'err'));
 }
 
 function escapeHtml(s) {

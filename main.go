@@ -1,5 +1,5 @@
-// go-notes 是一个纯标准库实现的本地命令行速记本。
-// 数据落在当前目录的 notes.json 里，不依赖任何数据库或外部服务。
+// go-notes 是本地命令行速记本。
+// 数据落在当前目录的 notes.json 里。
 // 支持 add（记一条）、list（列全部）、search（按关键词搜）、done（标记完成）。
 package main
 
@@ -132,11 +132,33 @@ func listNotes() []Note {
 	return notes
 }
 
-// cmdList 列出全部笔记，返回渲染后的多行文本（无笔记时含提示）。
-func cmdList() string {
-	notes := listNotes()
+// listOptions 是 list 的过滤选项。
+type listOptions struct {
+	tag string // 只显示含该标签的笔记（空=不过滤）
+}
+
+// filterNotes 按标签过滤笔记；tag 为空表示不过滤（大小写不敏感匹配）。
+func filterNotes(notes []Note, opt listOptions) []Note {
+	if opt.tag == "" {
+		return notes
+	}
+	var out []Note
+	for _, n := range notes {
+		for _, tg := range n.Tags {
+			if strings.EqualFold(tg, opt.tag) {
+				out = append(out, n)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// cmdList 列出全部笔记，可经 opt 按标签过滤，返回渲染后的多行文本。
+func cmdList(opt listOptions) string {
+	notes := filterNotes(listNotes(), opt)
 	if len(notes) == 0 {
-		return "还没有任何笔记，先用 add 记一条吧"
+		return "没有匹配的笔记"
 	}
 	var sb strings.Builder
 	for _, n := range notes {
@@ -148,19 +170,27 @@ func cmdList() string {
 		if len(n.Tags) > 0 {
 			tagStr = "  #" + strings.Join(n.Tags, " #")
 		}
-		fmt.Fprintf(&sb, "[%s] #%d %s%s\n    %s%s\n", mark, n.ID, n.Text, tagStr, n.CreatedAt, "")
+		fmt.Fprintf(&sb, "[%s] #%d %s%s\n    %s\n", mark, n.ID, n.Text, tagStr, n.CreatedAt)
 	}
 	return strings.TrimRight(sb.String(), "\n")
 }
 
-// cmdSearch 按内容搜索，返回渲染后的多行文本（无命中含提示）。
+// cmdSearch 按内容或标签搜索（大小写不敏感），返回渲染后的多行文本。
 func cmdSearch(q string) string {
 	notes := load()
 	q = strings.ToLower(q)
 	var sb strings.Builder
 	hits := 0
 	for _, n := range notes {
-		if strings.Contains(strings.ToLower(n.Text), q) {
+		textHit := strings.Contains(strings.ToLower(n.Text), q)
+		tagHit := false
+		for _, tg := range n.Tags {
+			if strings.Contains(strings.ToLower(tg), q) {
+				tagHit = true
+				break
+			}
+		}
+		if textHit || tagHit {
 			mark := " "
 			if n.Done {
 				mark = "x"
@@ -173,6 +203,24 @@ func cmdSearch(q string) string {
 		return "没找到匹配: " + q
 	}
 	return strings.TrimRight(sb.String(), "\n")
+}
+
+// cmdRm 删除某条笔记，返回结果文案或错误（编号不存在时）。
+func cmdRm(id int) (string, error) {
+	notes := load()
+	idx := -1
+	for i := range notes {
+		if notes[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return "", fmt.Errorf("没找到编号: %d", id)
+	}
+	notes = append(notes[:idx], notes[idx+1:]...)
+	save(notes)
+	return fmt.Sprintf("已删除 #%d", id), nil
 }
 
 // cmdDone 标记某条笔记为完成，返回结果文案或错误（编号不存在时）。
@@ -197,9 +245,10 @@ func usage() {
 
 用法:
   go-notes add <内容> [-tag a,b]   记一条笔记
-  go-notes list                    列出全部
-  go-notes search <关键词>          按内容搜索
+  go-notes list [-tag 工作]         列出全部（可按标签过滤）
+  go-notes search <关键词>          按内容或标签搜索
   go-notes done <编号>             标记完成
+  go-notes rm <编号>               删除笔记
 `)
 }
 
@@ -232,7 +281,14 @@ func main() {
 		}
 		fmt.Println(out)
 	case "list":
-		fmt.Println(cmdList())
+		opt := listOptions{}
+		for i := 1; i < len(args); i++ {
+			if args[i] == "-tag" && i+1 < len(args) {
+				opt.tag = strings.TrimSpace(args[i+1])
+				i++
+			}
+		}
+		fmt.Println(cmdList(opt))
 	case "search":
 		if len(args) < 2 {
 			fmt.Println("用法: go-notes search <关键词>")
@@ -250,6 +306,22 @@ func main() {
 			return
 		}
 		out, err := cmdDone(id)
+		if err != nil {
+			fmt.Println(err)
+			return
+		}
+		fmt.Println(out)
+	case "rm":
+		if len(args) < 2 {
+			fmt.Println("用法: go-notes rm <编号>")
+			return
+		}
+		var id int
+		if _, err := fmt.Sscanf(args[1], "%d", &id); err != nil {
+			fmt.Println("编号需要是数字")
+			return
+		}
+		out, err := cmdRm(id)
 		if err != nil {
 			fmt.Println(err)
 			return

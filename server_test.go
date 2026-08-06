@@ -102,6 +102,56 @@ func TestApiDone(t *testing.T) {
 	}
 }
 
+func TestApiRm(t *testing.T) {
+	setupWebTest(t)
+	form := url.Values{"text": {"待删"}}
+	req := httptest.NewRequest(http.MethodPost, "/api/add", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	apiAdd(httptest.NewRecorder(), req)
+
+	rm := httptest.NewRequest(http.MethodPost, "/api/rm", strings.NewReader("id=1"))
+	rm.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rw := httptest.NewRecorder()
+	apiRm(rw, rm)
+	if rw.Code != http.StatusOK || !strings.Contains(rw.Body.String(), "已删除 #1") {
+		t.Fatalf("apiRm 异常: %d %s", rw.Code, rw.Body.String())
+	}
+	// 不存在的 id 应 400
+	bad := httptest.NewRequest(http.MethodPost, "/api/rm", strings.NewReader("id=999"))
+	bad.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	bw := httptest.NewRecorder()
+	apiRm(bw, bad)
+	if bw.Code != http.StatusBadRequest {
+		t.Fatalf("不存在 id 应 400, got %d", bw.Code)
+	}
+	// GET 应 405
+	gr := httptest.NewRequest(http.MethodGet, "/api/rm", nil)
+	gw := httptest.NewRecorder()
+	apiRm(gw, gr)
+	if gw.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /api/rm 应 405, got %d", gw.Code)
+	}
+}
+
+func TestApiListTagFilter(t *testing.T) {
+	setupWebTest(t)
+	form := url.Values{"text": {"带标签笔记"}, "tags": {"工作"}}
+	req := httptest.NewRequest(http.MethodPost, "/api/add", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	apiAdd(httptest.NewRecorder(), req)
+
+	lr := httptest.NewRecorder()
+	apiList(lr, httptest.NewRequest(http.MethodGet, "/api/list?tag="+url.QueryEscape("工作"), nil))
+	if !strings.Contains(lr.Body.String(), "带标签笔记") {
+		t.Fatalf("按标签过滤应命中: %s", lr.Body.String())
+	}
+	nr := httptest.NewRecorder()
+	apiList(nr, httptest.NewRequest(http.MethodGet, "/api/list?tag="+url.QueryEscape("无此标签"), nil))
+	if strings.Contains(nr.Body.String(), "带标签笔记") {
+		t.Fatalf("无关标签不应命中: %s", nr.Body.String())
+	}
+}
+
 func TestIndexPage(t *testing.T) {
 	setupWebTest(t)
 	req := httptest.NewRequest(http.MethodGet, "/", nil)

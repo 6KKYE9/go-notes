@@ -94,7 +94,7 @@ func TestCmdAddAndList(t *testing.T) {
 	if !strings.Contains(out2, "#2") {
 		t.Fatalf("第二条编号应为 #2, got %q", out2)
 	}
-	listed := cmdList()
+	listed := cmdList(listOptions{})
 	if !strings.Contains(listed, "第一条笔记") || !strings.Contains(listed, "#工作") {
 		t.Fatalf("cmdList 未包含预期内容:\n%s", listed)
 	}
@@ -150,5 +150,48 @@ func TestCmdDone(t *testing.T) {
 	}
 	if _, err := cmdDone(999); err == nil {
 		t.Fatal("标记不存在的编号应报错")
+	}
+}
+
+func TestListTagFilter(t *testing.T) {
+	withTempData(t)
+	cmdAdd([]string{"笔记A", "-tag", "工作,重要"})
+	cmdAdd([]string{"笔记B", "-tag", "生活"})
+	cmdAdd([]string{"笔记C", "-tag", "工作"})
+	if got := cmdList(listOptions{tag: "工作"}); !strings.Contains(got, "笔记A") || !strings.Contains(got, "笔记C") || strings.Contains(got, "笔记B") {
+		t.Fatalf("按标签过滤异常:\n%s", got)
+	}
+	if got := cmdList(listOptions{tag: "不存在"}); got != "没有匹配的笔记" {
+		t.Fatalf("不存在标签应无结果, got:\n%s", got)
+	}
+}
+
+func TestSearchMatchesTag(t *testing.T) {
+	withTempData(t)
+	cmdAdd([]string{"开会讨论方案", "-tag", "会议"})
+	// 搜标签 "会议" 应命中，即使正文没有 "会议"
+	if got := cmdSearch("会议"); !strings.Contains(got, "开会讨论方案") {
+		t.Fatalf("搜索应匹配标签:\n%s", got)
+	}
+	if got := cmdSearch("方案"); !strings.Contains(got, "开会讨论方案") {
+		t.Fatalf("搜索应匹配正文:\n%s", got)
+	}
+}
+
+func TestCmdRm(t *testing.T) {
+	withTempData(t)
+	cmdAdd([]string{"待删除笔记"})
+	out, err := cmdRm(1)
+	if err != nil {
+		t.Fatalf("cmdRm 报错: %v", err)
+	}
+	if !strings.Contains(out, "已删除 #1") {
+		t.Fatalf("cmdRm 输出异常: %q", out)
+	}
+	if len(load()) != 0 {
+		t.Fatal("删除后应为空")
+	}
+	if _, err := cmdRm(999); err == nil {
+		t.Fatal("删除不存在编号应报错")
 	}
 }
