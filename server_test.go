@@ -1,10 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -149,6 +151,37 @@ func TestApiListTagFilter(t *testing.T) {
 	apiList(nr, httptest.NewRequest(http.MethodGet, "/api/list?tag="+url.QueryEscape("无此标签"), nil))
 	if strings.Contains(nr.Body.String(), "带标签笔记") {
 		t.Fatalf("无关标签不应命中: %s", nr.Body.String())
+	}
+}
+
+func TestConcurrentAddNoDataLoss(t *testing.T) {
+	setupWebTest(t)
+	// 模拟 Web 模式：一瞬间并发打很多个 add 请求，验证不会互相覆盖、不丢、不 panic
+	const n = 50
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			form := url.Values{"text": {fmt.Sprintf("并发笔记%d", i)}}
+			req := httptest.NewRequest(http.MethodPost, "/api/add", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			apiAdd(httptest.NewRecorder(), req)
+		}(i)
+	}
+	wg.Wait()
+
+	notes := listNotes()
+	if len(notes) != n {
+		t.Fatalf("并发添加后应有 %d 条，实际 %d（出现了覆盖/丢失）", n, len(notes))
+	}
+	// id 不应重复
+	seen := map[int]bool{}
+	for _, nt := range notes {
+		if seen[nt.ID] {
+			t.Fatalf("出现重复 ID: %d", nt.ID)
+		}
+		seen[nt.ID] = true
 	}
 }
 

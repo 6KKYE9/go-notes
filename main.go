@@ -10,8 +10,14 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
+
+// mu 保护对数据文件的并发读写：Web 模式下每个请求都在独立 goroutine 里，
+// 不加锁会出现读一半被另一个请求截断、或两人同时添加笔记互相覆盖。
+// 写操作（增删改）用写锁，只读（列/搜）用读锁。
+var mu sync.RWMutex
 
 // Note 是一条笔记。
 type Note struct {
@@ -26,44 +32,63 @@ type Note struct {
 var dataFile = "notes.json"
 
 // loadFromFile 读取指定路径的所有笔记；文件不存在时返回空切片而不是报错。
-func loadFromFile(path string) []Note {
+// 出错时返回 error 而不是退出进程——Web 模式下任何一个请求都不能让整个服务挂掉。
+func loadFromFile(path string) ([]Note, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return []Note{}
+			return []Note{}, nil
 		}
-		fmt.Println("读取笔记失败:", err)
-		os.Exit(1)
+		return nil, err
 	}
 	if len(b) == 0 {
-		return []Note{}
+		return []Note{}, nil
 	}
 	var notes []Note
 	if err := json.Unmarshal(b, &notes); err != nil {
-		fmt.Println("笔记文件损坏:", err)
-		os.Exit(1)
+		return nil, err
+	}
+	return notes, nil
+}
+
+// load 读取默认数据文件（便于调用处保持原样）。调用方负责加锁。
+func load() []Note {
+	notes, err := loadFromFile(dataFile)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "读取笔记失败:", err)
+		return []Note{}
 	}
 	return notes
 }
 
-// load 读取默认数据文件（便于调用处保持原样）。
-func load() []Note { return loadFromFile(dataFile) }
-
-// saveToFile 把笔记写到指定路径，带缩进方便人直接看。
-func saveToFile(notes []Note, path string) {
+// saveToFile 把笔记原子地写到指定路径：先写临时文件、刷盘，再 rename 替换，
+// 避免写到一半被并发读取方读到半截 JSON。出错返回 error 而非退出进程。
+func saveToFile(notes []Note, path string) error {
 	b, err := json.MarshalIndent(notes, "", "  ")
 	if err != nil {
-		fmt.Println("序列化失败:", err)
-		os.Exit(1)
+		return err
 	}
-	if err := os.WriteFile(path, b, 0o644); err != nil {
-		fmt.Println("写入失败:", err)
-		os.Exit(1)
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
 	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
-// save 写回默认数据文件（便于调用处保持原样）。
-func save(notes []Note) { saveToFile(notes, dataFile) }
+// save 写回默认数据文件（便于调用处保持原样）。调用方负责加锁。
+func save(notes []Note) error { return saveToFile(notes, dataFile) }
 
 // nextID 取现有最大 ID + 1，避免出现重复编号。
 func nextID(notes []Note) int {
@@ -112,6 +137,8 @@ func cmdAdd(args []string) (string, error) {
 		return "", fmt.Errorf("用法: go-notes add <内容>  [-tag a,b]")
 	}
 	text := strings.Join(rest, " ")
+	mu.Lock()
+	defer mu.Unlock()
 	notes := load()
 	n := Note{
 		ID:        nextID(notes),
@@ -121,12 +148,16 @@ func cmdAdd(args []string) (string, error) {
 		CreatedAt: time.Now().Format("2006-01-02 15:04"),
 	}
 	notes = append(notes, n)
-	save(notes)
+	if err := save(notes); err != nil {
+		return "", err
+	}
 	return fmt.Sprintf("已记录 #%d：%s", n.ID, n.Text), nil
 }
 
 // listNotes 返回当前所有笔记（按 ID 升序），供展示与测试复用。
 func listNotes() []Note {
+	mu.RLock()
+	defer mu.RUnlock()
 	notes := load()
 	sort.Slice(notes, func(i, j int) bool { return notes[i].ID < notes[j].ID })
 	return notes
@@ -177,8 +208,13 @@ func cmdList(opt listOptions) string {
 
 // cmdSearch 按内容或标签搜索（大小写不敏感），返回渲染后的多行文本。
 func cmdSearch(q string) string {
+	mu.RLock()
+	defer mu.RUnlock()
 	notes := load()
-	q = strings.ToLower(q)
+	q = strings.TrimSpace(strings.ToLower(q))
+	if q == "" {
+		return "请提供搜索关键词"
+	}
 	var sb strings.Builder
 	hits := 0
 	for _, n := range notes {
@@ -207,6 +243,8 @@ func cmdSearch(q string) string {
 
 // cmdRm 删除某条笔记，返回结果文案或错误（编号不存在时）。
 func cmdRm(id int) (string, error) {
+	mu.Lock()
+	defer mu.Unlock()
 	notes := load()
 	idx := -1
 	for i := range notes {
@@ -219,7 +257,9 @@ func cmdRm(id int) (string, error) {
 		return "", fmt.Errorf("没找到编号: %d", id)
 	}
 	notes = append(notes[:idx], notes[idx+1:]...)
-	save(notes)
+	if err := save(notes); err != nil {
+		return "", err
+	}
 	return fmt.Sprintf("已删除 #%d", id), nil
 }
 
@@ -241,6 +281,8 @@ func cmdEdit(id int, args []string) (string, error) {
 	if len(rest) == 0 {
 		return "", fmt.Errorf("用法: go-notes edit <编号> <新内容> [-tag a,b]")
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	notes := load()
 	found := false
 	for i := range notes {
@@ -254,18 +296,26 @@ func cmdEdit(id int, args []string) (string, error) {
 	if !found {
 		return "", fmt.Errorf("没找到编号: %d", id)
 	}
-	save(notes)
+	if err := save(notes); err != nil {
+		return "", err
+	}
 	return fmt.Sprintf("已修改 #%d：%s", id, strings.Join(rest, " ")), nil
 }
 
 // cmdClear 清空全部笔记，返回结果文案。
 func cmdClear() string {
-	save([]Note{})
+	mu.Lock()
+	defer mu.Unlock()
+	if err := save([]Note{}); err != nil {
+		return "清空失败: " + err.Error()
+	}
 	return "已清空全部笔记"
 }
 
 // cmdDone 标记某条笔记为完成，返回结果文案或错误（编号不存在时）。
 func cmdDone(id int) (string, error) {
+	mu.Lock()
+	defer mu.Unlock()
 	notes := load()
 	found := false
 	for i := range notes {
@@ -277,7 +327,9 @@ func cmdDone(id int) (string, error) {
 	if !found {
 		return "", fmt.Errorf("没找到编号: %d", id)
 	}
-	save(notes)
+	if err := save(notes); err != nil {
+		return "", err
+	}
 	return fmt.Sprintf("已标记完成 #%d", id), nil
 }
 

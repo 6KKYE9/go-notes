@@ -90,7 +90,9 @@ func apiSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 复用 cmdSearch 的匹配逻辑：直接在内存里按关键词过滤。
+	mu.RLock()
 	notes := load()
+	mu.RUnlock()
 	q = strings.ToLower(q)
 	var hit []Note
 	for _, n := range notes {
