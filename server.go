@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // noteJSON 是给前端用的笔记结构（与 Note 一致，显式列出便于消费）。
@@ -149,7 +150,8 @@ func StartServer(addr string) error {
 	http.HandleFunc("/api/done", apiDone)
 	http.HandleFunc("/api/rm", apiRm)
 	fmt.Printf("go-notes 网页界面已启动： http://localhost%s\n", addr)
-	return http.ListenAndServe(addr, nil)
+	srv := &http.Server{Addr: addr, ReadHeaderTimeout: 10 * time.Second}
+	return srv.ListenAndServe()
 }
 
 // indexHTML 是前端页面。纯原生 JS，调用 /api/* 渲染列表。
